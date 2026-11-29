@@ -1316,7 +1316,10 @@ class _ObjectImporter:
 
 
 def copy_into_new_writer(
-    input_handler: PdfHandler, writer_kwargs: Optional[dict] = None
+    input_handler: PdfHandler,
+    writer_kwargs: Optional[dict] = None,
+    *,
+    local_actions_only: bool = False,
 ) -> PdfFileWriter:
     """
     Copy all objects in a given PDF handler into a new :class:`.PdfFileWriter`.
@@ -1335,6 +1338,17 @@ def copy_into_new_writer(
         :class:`.PdfHandler` to source objects from.
     :param writer_kwargs:
         Keyword arguments to pass to the writer.
+    :param local_actions_only:
+        If ``True``, audit the document's action entry points using
+        :meth:`.PdfFileReader.audit_actions` before copying, and omit any
+        entry point classified as ``"drop"`` (scripts, external actions,
+        malformed actions, ...). Only internal page-jump actions marked
+        ``"keep"`` are retained, along with the ordering and sharing
+        relations of their action chains. Page order, page content and
+        form field values are preserved, and retained destinations are
+        rewritten to point at the corresponding pages in the output.
+        If ``False`` (the default), the input is copied without any
+        filtering.
     :return:
         New :class:`.PdfFileWriter` containing all objects from the input
         handler.
@@ -1369,6 +1383,14 @@ def copy_into_new_writer(
     # override the old root ref
     ix = (output_root_ref.generation, output_root_ref.idnum)
     w.objects[ix] = new_root_dict
+
+    if local_actions_only:
+        from .actions import audit_actions, strip_dropped_entries
+
+        # audit on the *source* handler: the copy must not affect the
+        # reader's cached objects, bytes or audit results
+        audit = audit_actions(input_handler)
+        strip_dropped_entries(new_root_dict, audit)
 
     if "info" not in writer_kwargs:
         try:

@@ -22,6 +22,18 @@ New features and enhancements
    (before writing any output) if it would. See
    :ref:`the reading/writing guide <reading-writing>` for details.
 
+ * Add :meth:`~pyhanko.pdf_utils.reader.PdfFileReader.audit_actions` to
+   audit the document's action-related entry points (``/OpenAction``, page
+   and annotation ``/AA`` events, annotation ``/A`` actions, AcroForm field
+   ``/AA`` events and the ``/Names`` → ``/JavaScript`` name tree). Each
+   entry point is reported as either ``"keep"`` (an internal, acyclic
+   ``/GoTo`` page-jump chain) or ``"drop"`` (anything else, including
+   scripts, external actions and unreadable actions). In addition,
+   :func:`~pyhanko.pdf_utils.writer.copy_into_new_writer` now accepts a
+   ``local_actions_only`` keyword argument to produce a sanitised copy in
+   which only the ``"keep"`` entry points remain. See
+   :ref:`the reading/writing guide <reading-writing>` for details.
+
 
 .. _release-0.26.0:
 

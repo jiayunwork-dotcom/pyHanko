@@ -645,6 +645,44 @@ class PdfFileReader(PdfHandler):
         """
         return self.security_handler is not None
 
+    def audit_actions(self) -> Dict[Tuple[Union[str, int], ...], str]:
+        """
+        Audit the action-related "entry points" in this document.
+
+        The following entry points are taken into account:
+
+        * the document catalog's ``/OpenAction``;
+        * the ``/AA`` additional-actions dictionary of every page (each
+          event counts as one entry point);
+        * the ``/A`` and ``/AA`` entries of every page annotation;
+        * the ``/AA`` entries of all fields and subfields of the catalog's
+          ``/AcroForm``;
+        * a ``/Names`` → ``/JavaScript`` entry, if present.
+
+        An entry point is classified as ``"keep"`` only if it consists
+        entirely of internal page-jump actions: every action must carry
+        ``/S /GoTo`` and a destination array whose first element is an
+        indirect reference to a page in this file's page tree, whose second
+        element is a name, and whose remaining elements are numbers or
+        ``null``. Any ``/Next`` branches must be equally well-behaved and
+        the whole graph must be acyclic. Everything else, including
+        unreadable actions and JavaScript name trees, is classified as
+        ``"drop"``.
+
+        Entry paths are tuples of dictionary keys (names) and zero-based
+        array indices, relative to the document catalog; crossing an
+        indirect reference does not add a path segment.
+
+        :return:
+            A dictionary mapping entry paths to ``"keep"`` or ``"drop"``.
+        :raises misc.PdfReadError:
+            Raised when the page tree or field tree is malformed, an event
+            dictionary cannot be read, or the input is encrypted.
+        """
+        from .actions import audit_actions
+
+        return audit_actions(self)
+
     def get_historical_resolver(self, revision: int) -> 'HistoricalResolver':
         """
         Return a :class:`~.rw_common.PdfHandler` instance that provides a view

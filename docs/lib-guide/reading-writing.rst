@@ -80,6 +80,73 @@ Obviously, opening the input file with ``'rb'`` is sufficient in this case.
     :class:`~.pyhanko.pdf_utils.incremental_writer.IncrementalPdfFileWriter`
     on top of the output.
 
+Auditing and stripping actions
+------------------------------
+
+PDF files can contain actions triggered from a variety of "entry points":
+the document's ``/OpenAction``, the additional-actions (``/AA``) dictionaries
+of pages, annotations and AcroForm fields, the ``/A`` action of annotations,
+and JavaScript embedded via the ``/Names`` → ``/JavaScript`` name tree.
+Before sharing a document, you may want to remove scripts and external
+jumps while preserving internal page-navigation links.
+
+:meth:`~pyhanko.pdf_utils.reader.PdfFileReader.audit_actions` walks all of
+these entry points and returns a dictionary keyed by catalog-relative paths
+(tuples of dictionary names and zero-based array indices; crossing an
+indirect reference does not add a segment). Each value is either
+``"keep"`` or ``"drop"``.
+
+An entry is only classified as ``"keep"`` if its entire action graph consists
+of internal page jumps: every action must be a ``/GoTo`` with a destination
+array whose first element is an indirect reference to a page in this file's
+page tree, whose second element is a name, and whose remaining elements are
+numbers or ``null``; any ``/Next`` branches must be equally well-behaved and
+the whole graph must be acyclic. Everything else — including JavaScript,
+external actions and unreadable actions — is classified as ``"drop"``.
+
+.. code-block:: python
+
+    from pyhanko.pdf_utils.reader import PdfFileReader
+
+    with open('document.pdf', 'rb') as doc:
+        r = PdfFileReader(doc)
+        for path, verdict in r.audit_actions().items():
+            print(path, verdict)
+
+To produce a sanitised copy, pass ``local_actions_only=True`` to
+:func:`~pyhanko.pdf_utils.writer.copy_into_new_writer`. Only the entry points
+classified as ``"keep"`` are retained; the ordering and sharing relations of
+their action chains, the page order, page content and form field values are
+all preserved, and retained destinations are rewritten to point at the
+corresponding pages in the output. The result is saved in the usual way, by
+calling :meth:`~.BasePdfFileWriter.write` on the returned writer.
+
+.. code-block:: python
+
+    from io import BytesIO
+
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    from pyhanko.pdf_utils.writer import copy_into_new_writer
+
+    with open('document.pdf', 'rb') as doc:
+        r = PdfFileReader(doc)
+        writer = copy_into_new_writer(r, local_actions_only=True)
+        out = BytesIO()
+        writer.write(out)
+
+Re-opening ``out`` and running
+:meth:`~.pyhanko.pdf_utils.reader.PdfFileReader.audit_actions` again yields
+exactly the entry points that were originally marked ``"keep"``, still with
+verdict ``"keep"``. With the switch left at its default of ``False``, the
+input is copied exactly as before, without any filtering.
+
+.. note::
+    A malformed page tree or field tree, an unreadable event dictionary, or
+    an encrypted input cause :meth:`~.pyhanko.pdf_utils.reader.PdfFileReader.audit_actions`
+    to raise :class:`~pyhanko.pdf_utils.misc.PdfReadError`. An *action* that
+    cannot be read is not fatal: its entry point is simply reported as
+    ``"drop"``.
+
 Protecting existing signatures
 ------------------------------
 
