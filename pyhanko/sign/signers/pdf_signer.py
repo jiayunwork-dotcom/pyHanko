@@ -1583,6 +1583,20 @@ class PdfSigner:
             The output stream containing the signed data.
         """
 
+        if (
+            isinstance(pdf_out, IncrementalPdfFileWriter)
+            and pdf_out.signature_preservation_requested
+        ):
+            return await self._async_sign_pdf_preserving(
+                pdf_out,
+                existing_fields_only=existing_fields_only,
+                bytes_reserved=bytes_reserved,
+                appearance_text_params=appearance_text_params,
+                in_place=in_place,
+                output=output,
+                chunk_size=chunk_size,
+            )
+
         signing_session = self.init_signing_session(
             pdf_out,
             existing_fields_only=existing_fields_only,
@@ -1623,6 +1637,88 @@ class PdfSigner:
         # we put the finalisation step after the DSS manipulations, since
         # otherwise we'd also run into issues with non-seekable output buffers
         return misc.finalise_output(output, res_output)
+
+    async def _async_sign_pdf_preserving(
+        self,
+        pdf_out: IncrementalPdfFileWriter,
+        *,
+        existing_fields_only,
+        bytes_reserved,
+        appearance_text_params,
+        in_place,
+        output,
+        chunk_size,
+    ):
+        """
+        Internal signing implementation used when the target writer enforces
+        signature preservation.
+
+        The entire signing operation is performed against a staging stream;
+        the final ``/ByteRange`` and ``/Contents`` values are checked before
+        anything is written to the real destination.
+        """
+
+        staging = pdf_out._open_staging_stream()
+        try:
+            with pdf_out.suspend_signature_preservation():
+                # Fail fast on constraints that are known ahead of time.
+                pdf_out.assert_signing_allowed()
+                signing_session = self.init_signing_session(
+                    pdf_out,
+                    existing_fields_only=existing_fields_only,
+                )
+                validation_info = (
+                    await signing_session.perform_presign_validation(pdf_out)
+                )
+                if bytes_reserved is None:
+                    estimation = (
+                        signing_session.estimate_signature_container_size(
+                            validation_info,
+                            tight=self.signature_meta.tight_size_estimates,
+                        )
+                    )
+                    bytes_reserved = await estimation
+                tbs_document = signing_session.prepare_tbs_document(
+                    validation_info=validation_info,
+                    bytes_reserved=bytes_reserved,
+                    appearance_text_params=appearance_text_params,
+                )
+                # Sign into the staging stream. In-place and explicit-output
+                # signing both reduce to a normal write of the complete
+                # document into the staging buffer.
+                prepared_br_digest, res_output = (
+                    tbs_document.digest_tbs_document(
+                        in_place=False,
+                        chunk_size=chunk_size,
+                        output=staging,
+                    )
+                )
+                post_signing_doc = await tbs_document.perform_signature(
+                    document_digest=prepared_br_digest.document_digest,
+                    pdf_cms_signed_attrs=PdfCMSSignedAttributes(
+                        signing_time=signing_session.system_time,
+                        adobe_revinfo_attr=(
+                            None
+                            if validation_info is None
+                            else validation_info.adobe_revinfo_attr
+                        ),
+                        cades_signed_attrs=(
+                            self.signature_meta.cades_signed_attr_spec
+                        ),
+                    ),
+                )
+                await post_signing_doc.post_signature_processing(
+                    res_output, chunk_size=chunk_size
+                )
+
+            # The complete signed document now lives in the staging stream.
+            # Verify it (including the newly added signature) before touching
+            # the real destination.
+            return pdf_out._finalize_staged_signing_output(
+                staging, in_place=in_place, output=output
+            )
+        finally:
+            staging.close()
 
 
 @dataclass(frozen=True)

@@ -80,6 +80,57 @@ Obviously, opening the input file with ``'rb'`` is sufficient in this case.
     :class:`~.pyhanko.pdf_utils.incremental_writer.IncrementalPdfFileWriter`
     on top of the output.
 
+Protecting existing signatures
+------------------------------
+
+If the input document already contains signatures, an incremental update might
+inadvertently invalidate them.
+To have pyHanko check this before it writes anything, construct the writer
+with ``preserve_signatures=True``:
+
+.. code-block:: python
+
+    from pyhanko.pdf_utils.incremental_writer import (
+        IncrementalPdfFileWriter,
+        SignaturePreservationError,
+    )
+
+    with open('signed.pdf', 'rb+') as doc:
+        w = IncrementalPdfFileWriter(doc, preserve_signatures=True)
+        # ... do stuff ...
+        try:
+            w.write_in_place()
+        except SignaturePreservationError as e:
+            print(f"Would invalidate signature in field {e.field_name}")
+
+The same flag applies when signing with
+:class:`~pyhanko.sign.signers.PdfSigner`, i.e. to
+:meth:`~pyhanko.sign.signers.PdfSigner.sign_pdf`,
+:meth:`~pyhanko.sign.signers.PdfSigner.async_sign_pdf` and the lower-level
+``digest_doc_for_signing`` API, including when ``in_place=True``.
+In all cases, every signature that is present in the input document must
+still be discoverable under its original field name with an unchanged
+``/ByteRange`` and ``/Contents`` after the update, its digest and CMS
+signature must still verify, and the appended revision must respect the
+``/DocMDP`` and ``/FieldMDP`` policies attached to the existing signatures.
+No reliance is placed on certificate chain trust or certificate validity.
+
+.. code-block:: python
+
+    from pyhanko.sign import signers
+
+    with open('signed.pdf', 'rb+') as doc:
+        w = IncrementalPdfFileWriter(doc, preserve_signatures=True)
+        signers.sign_pdf(
+            w, signers.PdfSignatureMetadata(field_name='Approval2'),
+            signer=signer, in_place=True,
+        )
+
+If those checks fail, a
+:class:`~.pyhanko.pdf_utils.incremental_writer.SignaturePreservationError`
+is raised, and neither the input stream nor any explicit output stream is
+modified.
+
 This should suffice to get you started with pyHanko's signing and validation
 functionality, but the reader/writer classes can do a lot more.
 To learn more about the inner workings of the low-level PDF

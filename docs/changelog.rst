@@ -3,6 +3,26 @@ Release history
 ***************
 
 
+.. _release-0.27.0:
+
+0.27.0
+======
+
+*Release date:* unreleased
+
+New features and enhancements
+-----------------------------
+
+ * Add ``preserve_signatures`` flag to
+   :class:`~pyhanko.pdf_utils.incremental_writer.IncrementalPdfFileWriter`.
+   When enabled, pyHanko verifies that an incremental update (including one
+   produced by signing) does not invalidate any signature already present in
+   the input document, and raises
+   :class:`~pyhanko.pdf_utils.incremental_writer.SignaturePreservationError`
+   (before writing any output) if it would. See
+   :ref:`the reading/writing guide <reading-writing>` for details.
+
+
 .. _release-0.26.0:
 
 0.26.0
