@@ -21,6 +21,12 @@ New features and enhancements
    :class:`~pyhanko.pdf_utils.incremental_writer.SignaturePreservationError`
    (before writing any output) if it would. See
    :ref:`the reading/writing guide <reading-writing>` for details.
+ * A failed or cancelled signing attempt on a writer created with
+   ``preserve_signatures=True`` now rolls back all in-memory changes it made,
+   instead of leaving the target field half-filled. The input document and the
+   designated output stream are left untouched, any form edits predating the
+   attempt are retained, and the same writer and signer can be reused to retry
+   the signing operation.
 
 
 .. _release-0.26.0:

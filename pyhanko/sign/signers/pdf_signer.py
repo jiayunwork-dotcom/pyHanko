@@ -1656,9 +1656,17 @@ class PdfSigner:
         The entire signing operation is performed against a staging stream;
         the final ``/ByteRange`` and ``/Contents`` values are checked before
         anything is written to the real destination.
+
+        If the attempt fails (or is cancelled) before the checked output is
+        committed to its destination, all in-memory changes made to the writer
+        by this attempt are rolled back, so the same writer can be retried.
         """
 
         staging = pdf_out._open_staging_stream()
+        # Snapshot the writer state before touching anything. On failure we
+        # must leave the writer exactly as it was when this call started,
+        # while preserving any form edits made before the call.
+        state_snapshot = pdf_out.snapshot_signing_state()
         try:
             with pdf_out.suspend_signature_preservation():
                 # Fail fast on constraints that are known ahead of time.
@@ -1717,6 +1725,15 @@ class PdfSigner:
             return pdf_out._finalize_staged_signing_output(
                 staging, in_place=in_place, output=output
             )
+        except BaseException:
+            # Roll back every mutation this attempt made to the writer. This
+            # covers both ordinary failures (e.g. an undersized signature
+            # placeholder) and cancellation of this coroutine. The destination
+            # stream has not been touched at this point, and the input stream
+            # is never written to directly, so only the in-memory state needs
+            # restoring. Re-raise the original exception unchanged.
+            pdf_out.restore_signing_state(state_snapshot)
+            raise
         finally:
             staging.close()
 

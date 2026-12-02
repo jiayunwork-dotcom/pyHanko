@@ -2,10 +2,11 @@
 Utility for writing incremental updates to existing PDF files.
 """
 
+import copy
 import os
 import tempfile
 from dataclasses import dataclass
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from . import generic, misc
 from .crypt import EnvelopeKeyDecrypter
@@ -15,6 +16,103 @@ from .reader import PdfFileReader, parse_catalog_version
 from .writer import BasePdfFileWriter
 
 __all__ = ['IncrementalPdfFileWriter', 'SignaturePreservationError']
+
+
+class _SigningStateSnapshot:
+    """
+    Deep snapshot of the in-memory state of an
+    :class:`.IncrementalPdfFileWriter`, used to roll back a failed signing
+    attempt so that the same writer can be reused.
+
+    Only the state managed by the writer itself is recorded; the input
+    document and the reader attached to the writer are never modified by the
+    signing workflow.
+    """
+
+    def __init__(self, writer: 'IncrementalPdfFileWriter'):
+        self.writer = writer
+        # The memo makes sure that references to the writer itself and to the
+        # underlying reader (which lives outside the writer's mutable state)
+        # are preserved verbatim instead of being deep-copied.
+        memo = {id(writer): writer, id(writer.prev): writer.prev}
+
+        def snapshot(value):
+            return copy.deepcopy(value, memo)
+
+        # Object-level state: newly added objects, overrides of existing
+        # objects, allocated-but-unpopulated object IDs and object streams.
+        self.objects: Dict[Tuple[int, int], generic.PdfObject] = snapshot(
+            writer.objects
+        )
+        self.object_streams: List = snapshot(writer.object_streams)
+        self.objs_in_streams: Dict[int, generic.PdfObject] = snapshot(
+            writer.objs_in_streams
+        )
+        self._allocated_placeholders: Set[int] = set(
+            writer._allocated_placeholders
+        )
+        self._lastobj_id: int = writer._lastobj_id
+
+        # The reader caches every indirect object it parses, and objects marked
+        # for an incremental update are updated *in place* in that cache (the
+        # writer references the very same instances). A failed attempt can
+        # therefore also leave residue on the reader side, which must be
+        # rolled back together with the writer's own state.
+        self.reader_resolved_objects: Dict[
+            Tuple[int, int], generic.PdfObject
+        ] = snapshot(writer.prev.resolved_objects)
+
+        # Structural state.
+        #
+        # The trailer object itself is shared with the underlying reader, so
+        # it must not be replaced on rollback; only the writer-owned part of
+        # it (the "_new_changes" dictionary) is snapshotted.
+        self.trailer = writer.trailer
+        self.trailer_new_changes = snapshot(writer.trailer._new_changes)
+        self._root = snapshot(writer._root)
+        self._info = snapshot(writer._info)
+        self._document_id = snapshot(writer._document_id)
+        self._encrypt = snapshot(writer._encrypt)
+        self.output_version = writer.output_version
+        self.digest_aware_write: bool = writer.digest_aware_write
+
+        # Metadata.
+        self._meta: DocumentMetadata = snapshot(writer._meta)
+
+        # Font engines may carry external resources (font files, shaping
+        # libraries) that do not necessarily support deep copying, and they
+        # are not part of the PDF object graph proper; keep them by reference.
+        # They are only consulted while writing, never during signing setup.
+        self._font_resources = writer._font_resources
+
+    def restore(self):
+        """
+        Put the writer back in the state it was in when this snapshot was
+        taken.
+        """
+        writer = self.writer
+        writer.objects = self.objects
+        writer.object_streams = self.object_streams
+        writer.objs_in_streams = self.objs_in_streams
+        writer._allocated_placeholders = self._allocated_placeholders
+        writer._lastobj_id = self._lastobj_id
+
+        # Undo any in-place mutations made to cached objects in the reader.
+        writer.prev.resolved_objects = self.reader_resolved_objects
+
+        # Restore the writer-owned part of the trailer in place. The trailer
+        # object itself is shared with the reader and must stay identical.
+        writer.trailer = self.trailer
+        writer.trailer._new_changes = self.trailer_new_changes
+        writer._root = self._root
+        writer._info = self._info
+        writer._document_id = self._document_id
+        writer._encrypt = self._encrypt
+        writer.output_version = self.output_version
+        writer.digest_aware_write = self.digest_aware_write
+
+        writer._meta = self._meta
+        writer._font_resources = self._font_resources
 
 
 class SignaturePreservationError(misc.PdfWriteError):
@@ -117,6 +215,14 @@ class IncrementalPdfFileWriter(BasePdfFileWriter):
         and to signing operations performed with
         :class:`~pyhanko.sign.signers.PdfSigner` on this writer (including
         ``in_place=True``).
+
+        When a signing operation fails for another reason (e.g. because the
+        signature placeholder was allocated too small) or the signing
+        coroutine is cancelled before its checked output is committed, any
+        signature field, page annotation or other object the attempt created
+        is withdrawn again, and empty fields it used become empty again.
+        Form edits made before the call are left untouched, and the same
+        writer can be reused to retry the signing operation.
 
         This setting only performs checks; it does not prevent the caller
         from overwriting signature fields or other objects as such.
@@ -232,6 +338,44 @@ class IncrementalPdfFileWriter(BasePdfFileWriter):
         complete signed document before the final check is performed.
         """
         return _PreservationSuspension(self)
+
+    def snapshot_signing_state(self) -> _SigningStateSnapshot:
+        """
+        Take a snapshot of the writer's current in-memory state, so that a
+        failed signing attempt can be rolled back with
+        :meth:`restore_signing_state`.
+
+        This is internal API, used by :class:`~pyhanko.sign.signers.PdfSigner`
+        to make signing operations retryable on writers that enforce
+        signature preservation.
+
+        :return:
+            An opaque snapshot object. Pass it back to
+            :meth:`restore_signing_state` to restore the captured state.
+        """
+        return _SigningStateSnapshot(self)
+
+    def restore_signing_state(self, snapshot: _SigningStateSnapshot):
+        """
+        Restore the writer's in-memory state from a snapshot previously taken
+        with :meth:`snapshot_signing_state`.
+
+        Any objects, form fields, page annotations and references created
+        after the snapshot was taken are discarded, while the edits present at
+        snapshot time are reinstated. Indirect references handed out before the
+        snapshot keep working and keep resolving to the same fields.
+
+        This is internal API.
+
+        :param snapshot:
+            A snapshot returned by :meth:`snapshot_signing_state`.
+        """
+        if snapshot.writer is not self:
+            raise ValueError(
+                "Cannot restore a signing state snapshot taken on a different "
+                "writer."
+            )
+        snapshot.restore()
 
     def _signature_preservation_active(self) -> bool:
         return (
