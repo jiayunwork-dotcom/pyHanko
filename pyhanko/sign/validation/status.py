@@ -32,6 +32,7 @@ from ..diff_analysis import (
     ModificationLevel,
     SuspiciousModification,
 )
+from .approvals import APPROVAL_STATUS_APPROVED
 from .errors import SignatureValidationError, SigSeedValueValidationError
 from .settings import KeyUsageConstraints
 
@@ -778,23 +779,46 @@ class PdfSignatureStatus(ModificationInfo, StandardCMSSignatureStatus):
     constraints didn't validate.
     """
 
+    form_approvals: Optional[Dict[str, str]] = None
+    """
+    .. versionadded:: 0.27.0
+
+    Validation result for the explicitly requested form field approvals,
+    as a dictionary mapping fully qualified text field names to status
+    strings (see
+    :data:`~pyhanko.sign.validation.approvals.APPROVAL_STATUS_APPROVED` and
+    related constants).
+
+    This attribute is ``None`` if no approval check was requested.
+    """
+
     @property
     def bottom_line(self) -> bool:
         """
         Formulates a general judgment on the validity of this signature.
         This takes into account the cryptographic validity of the signature,
         the signature's chain of trust, compliance with the document
-        modification policy, seed value constraint compliance and the validity
-        of the timestamp token (if present).
+        modification policy, seed value constraint compliance, the validity
+        of the timestamp token (if present) and the approval status of any
+        explicitly requested form fields.
 
         :return:
             ``True`` if all constraints are satisfied, ``False`` otherwise.
         """
         generic_checks_ok = super().bottom_line
 
+        approvals_ok = (
+            self.form_approvals is None
+            or all(
+                status == APPROVAL_STATUS_APPROVED
+                for status in self.form_approvals.values()
+            )
+        )
+
         return (
             generic_checks_ok
             and self.seed_value_ok
+            and approvals_ok
             and (self.docmdp_ok or self.modification_level is None)
         )
 
@@ -830,6 +854,14 @@ class PdfSignatureStatus(ModificationInfo, StandardCMSSignatureStatus):
                 yield 'ACCEPTABLE_MODIFICATIONS'
         else:
             yield 'ILLEGAL_MODIFICATIONS'
+        if self.form_approvals is not None:
+            if all(
+                status == APPROVAL_STATUS_APPROVED
+                for status in self.form_approvals.values()
+            ):
+                yield 'FORM_APPROVALS_OK'
+            else:
+                yield 'FORM_APPROVALS_FAILED'
 
     def pretty_print_sections(self):
         sections = super().pretty_print_sections()
@@ -858,6 +890,12 @@ class PdfSignatureStatus(ModificationInfo, StandardCMSSignatureStatus):
                 modification_str = "Incremental update analysis was skipped"
 
         sections.append(("Modifications", modification_str))
+        if self.form_approvals is not None:
+            lines = [
+                f"{field_name}: {status}"
+                for field_name, status in sorted(self.form_approvals.items())
+            ]
+            sections.append(("Form field approvals", "\n".join(lines)))
         if self.has_seed_values:
             if self.seed_value_ok:
                 sv_info = "There were no SV issues detected for this signature."

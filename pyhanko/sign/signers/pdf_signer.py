@@ -40,6 +40,7 @@ from pyhanko.sign.fields import (
     SigSeedValFlags,
     SigSeedValueSpec,
     enumerate_sig_fields,
+    resolve_text_field,
 )
 from pyhanko.sign.general import (
     SigningError,
@@ -281,6 +282,47 @@ class PdfSignatureMetadata:
     The name of the form field to contain the signature.
     If there is only one available signature field, the name may be inferred.
     """
+
+    approval_fields: Optional[List[str]] = None
+    """
+    .. versionadded:: 0.27.0
+
+    Fully qualified names of the text form fields whose current values are
+    explicitly approved by the signer.
+
+    If supplied, this must be a nonempty list of distinct, nonempty field
+    names, each uniquely identifying an existing text field (of type ``/Tx``)
+    in the document. The approval statement is written into the signed
+    signature dictionary, and can later be checked using the
+    ``required_approvals`` parameter of
+    :func:`~.pyhanko.sign.validation.async_validate_pdf_signature`.
+
+    Leave as ``None`` (the default) to sign without an approval statement.
+    """
+
+    def __post_init__(self):
+        # validate the *shape* of approval_fields; the existence/uniqueness
+        # of the referenced fields is checked at signing time, when the
+        # document being signed is available.
+        approval_fields = self.approval_fields
+        if approval_fields is None:
+            return
+        if not isinstance(approval_fields, list) or not approval_fields:
+            raise ValueError(
+                "approval_fields must be a nonempty list of field names "
+                "or None."
+            )
+        seen = set()
+        for name in approval_fields:
+            if not isinstance(name, str) or not name:
+                raise ValueError(
+                    "All entries in approval_fields must be nonempty strings."
+                )
+            if name in seen:
+                raise ValueError(
+                    f"Duplicate field name '{name}' in approval_fields."
+                )
+            seen.add(name)
 
     md_algorithm: Optional[str] = None
     """
@@ -2191,6 +2233,31 @@ class PdfSigningSession:
             bytes_reserved = test_len + 2 * (test_len // 4)
         return bytes_reserved
 
+    def _prepare_approval_fields(self) -> Optional[List[str]]:
+        """
+        Validate the requested approval fields against the document being
+        signed, and return the list of fully qualified field names to record
+        in the signature dictionary.
+
+        Each name must uniquely identify an existing text field (of type
+        ``/Tx``), otherwise a :class:`.SigningError` is raised.
+        """
+
+        approval_fields = self.pdf_signer.signature_meta.approval_fields
+        if not approval_fields:
+            return None
+        pdf_out = self.pdf_out
+        resolved = []
+        for name in approval_fields:
+            match = resolve_text_field(pdf_out, name)
+            if match is None:
+                raise SigningError(
+                    f"Approval field '{name}' does not exist as a uniquely "
+                    "named text field in the document being signed."
+                )
+            resolved.append(name)
+        return resolved
+
     def prepare_tbs_document(
         self,
         validation_info: Optional[PreSignValidationStatus],
@@ -2250,6 +2317,8 @@ class PdfSigningSession:
 
         sig_mdp_setup = self._apply_locking_rules()
 
+        approval_fields = self._prepare_approval_fields()
+
         # Prepare instructions to the CMS writer to set up the
         # (PDF) signature object and its appearance
         system_time = self.system_time
@@ -2272,6 +2341,7 @@ class PdfSigningSession:
             prop_auth_time=signature_meta.prop_auth_time,
             prop_auth_type=signature_meta.prop_auth_type,
             app_build_props=signature_meta.app_build_props,
+            approval_field_names=approval_fields,
         )
 
         # Pass in the SignatureObject settings

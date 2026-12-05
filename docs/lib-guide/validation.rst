@@ -319,6 +319,63 @@ Anyhow, to disable diff analysis completely, it suffices to pass the
         print(status.pretty_print_details())
 
 
+.. _form-field-approval-validation:
+
+Validating form field approvals
+-------------------------------
+
+If a signature was created with an approval statement (see
+:ref:`form-field-approvals`), you can ask the validator to verify it by
+passing a list of fully qualified text field names as ``required_approvals``
+to :func:`~.pyhanko.sign.validation.async_validate_pdf_signature` (or to its
+synchronous wrapper :func:`~.pyhanko.sign.validation.validate_pdf_signature`).
+The same list format and validation rules apply as on the signing side:
+a nonempty list of distinct, nonempty strings, otherwise ``ValueError`` is
+raised.
+
+.. code-block:: python
+
+    from pyhanko.sign.validation import async_validate_pdf_signature
+
+    status = await async_validate_pdf_signature(
+        sig,
+        signer_validation_context=vc,
+        required_approvals=['GivenName', 'FamilyName', 'Address.Street'],
+    )
+    print(status.form_approvals)
+
+The per-field result is exposed as a dictionary on
+:attr:`~.pyhanko.sign.validation.status.PdfSignatureStatus.form_approvals`,
+mapping each requested field name to one of these status strings:
+
+* ``'approved'``: the field was covered by the signature's approval
+  statement, and it has remained a uniquely named text field with the same
+  object number, generation number and ``/V`` value in every revision from
+  the signed one up to the current one. Note that a missing or null ``/V``
+  entry counts as unfilled, whereas the empty string is a valid value.
+* ``'changed'``: the field was approved, but its identity and/or value
+  changed in at least one revision --- even if the change was later
+  reverted. Changes to other, non-approved fields do not affect this
+  judgment.
+* ``'unapproved'``: the signature itself is valid, but does not carry a
+  usable approval statement covering the requested field.
+* ``'unverified'``: the approval statement could not be relied upon, e.g.
+  because the digest, CMS signature or trust chain check failed, the
+  signature does not cover an entire revision, or the signature field's
+  full name, object number/generation or signature contents no longer match
+  those in the signed revision.
+
+The approval check runs independently of the difference analysis, so it is
+also performed when ``skip_diff=True``.
+If any requested field is not ``'approved'``, the
+:attr:`~.pyhanko.sign.validation.status.PdfSignatureStatus.bottom_line`
+property evaluates to ``False``; when all fields are approved, it retains
+its usual value based on the other validation results.
+If ``required_approvals`` is omitted or ``None``, no approval check is
+performed, :attr:`~.pyhanko.sign.validation.status.PdfSignatureStatus.form_approvals`
+stays ``None``, and validation proceeds exactly as before.
+
+
 Probing different aspects of the validity of a signature
 --------------------------------------------------------
 

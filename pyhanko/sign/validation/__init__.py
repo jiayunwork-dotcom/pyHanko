@@ -8,6 +8,13 @@ from pyhanko_certvalidator import ValidationContext
 from pyhanko.pdf_utils import misc
 
 from ..diff_analysis import DiffPolicy
+from .approvals import (
+    APPROVAL_FIELDS_KEY,
+    APPROVAL_STATUS_APPROVED,
+    APPROVAL_STATUS_CHANGED,
+    APPROVAL_STATUS_UNAPPROVED,
+    APPROVAL_STATUS_UNVERIFIED,
+)
 from .dss import (
     VRI,
     DocumentSecurityStore,
@@ -68,6 +75,11 @@ __all__ = [
     'async_validate_pdf_ltv_signature',
     'collect_validation_info',
     'add_validation_info',
+    'APPROVAL_FIELDS_KEY',
+    'APPROVAL_STATUS_APPROVED',
+    'APPROVAL_STATUS_CHANGED',
+    'APPROVAL_STATUS_UNAPPROVED',
+    'APPROVAL_STATUS_UNVERIFIED',
 ]
 
 
@@ -200,10 +212,14 @@ def validate_pdf_signature(
     diff_policy: Optional[DiffPolicy] = None,
     key_usage_settings: Optional[KeyUsageConstraints] = None,
     skip_diff: bool = False,
+    required_approvals: Optional[list] = None,
 ) -> PdfSignatureStatus:
     """
     .. versionchanged:: 0.9.0
         Wrapper around :func:`~.pdf_embedded.async_validate_pdf_signature`.
+
+    .. versionchanged:: 0.27.0
+        Added ``required_approvals`` param.
 
     Validate a PDF signature.
 
@@ -224,6 +240,10 @@ def validate_pdf_signature(
         must or must not be present in the signer's certificate.
     :param skip_diff:
         If ``True``, skip the difference analysis step entirely.
+    :param required_approvals:
+        Nonempty list of distinct, nonempty fully qualified text field names
+        that the signature is expected to approve. See
+        :func:`~.async_validate_pdf_signature` for details.
     :return:
         The status of the PDF signature in question.
     """
@@ -234,6 +254,7 @@ def validate_pdf_signature(
         diff_policy=diff_policy,
         key_usage_settings=key_usage_settings,
         skip_diff=skip_diff,
+        required_approvals=required_approvals,
     )
     return asyncio.run(coro)
 

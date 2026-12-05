@@ -30,6 +30,7 @@ from pyhanko.sign.general import (
     SignedDataCerts,
     UnacceptableSignerError,
     byte_range_digest,
+    extract_pdf_signature_contents,
     extract_signer_info,
 )
 
@@ -107,19 +108,7 @@ def extract_contents(sig_object: generic.DictionaryObject) -> bytes:
     :return:
         The extracted contents as a byte string.
     """
-
-    try:
-        cms_content = sig_object.raw_get(
-            '/Contents', decrypt=generic.EncryptedObjAccess.RAW
-        )
-    except KeyError:
-        raise misc.PdfReadError('Could not read /Contents entry in signature')
-
-    if not isinstance(
-        cms_content, (generic.TextStringObject, generic.ByteStringObject)
-    ):
-        raise misc.PdfReadError('/Contents must be string-like')
-    return cms_content.original_bytes
+    return extract_pdf_signature_contents(sig_object)
 
 
 # TODO clarify in docs that "external timestamp" is always None when dealing
@@ -140,6 +129,16 @@ class EmbeddedPdfSignature:
     The signature dictionary.
     """
 
+    sig_field_ref: generic.Reference
+    """
+    Reference to the form field containing the signature.
+    """
+
+    sig_object_ref: generic.Reference
+    """
+    Reference to the signature dictionary object.
+    """
+
     signed_data: cms.SignedData
     """
     CMS signed data in the signature.
@@ -153,9 +152,15 @@ class EmbeddedPdfSignature:
     ):
         self.reader = reader
         if isinstance(sig_field, generic.IndirectObject):
+            self.sig_field_ref = sig_field.reference
             sig_field = sig_field.get_object()
+        else:
+            field_ref = sig_field.container_ref
+            assert isinstance(field_ref, generic.Reference)
+            self.sig_field_ref = field_ref
         self.sig_field = sig_field
         sig_object_ref = sig_field.raw_get('/V')
+        self.sig_object_ref = sig_object_ref.reference
         self.sig_object = sig_object = sig_object_ref.get_object()
         assert isinstance(sig_object, generic.DictionaryObject)
         try:
@@ -813,6 +818,33 @@ def _validate_subfilter(subfilter_str, permitted_subfilters, err_msg):
         raise SignatureValidationError(err_msg % subfilter_str)
 
 
+def _normalise_required_approvals(
+    required_approvals: List[str],
+) -> List[str]:
+    """
+    Validate the shape of the ``required_approvals`` argument. The fields'
+    existence and uniqueness are checked later, against the document.
+    """
+
+    if not isinstance(required_approvals, list) or not required_approvals:
+        raise ValueError(
+            "required_approvals must be a nonempty list of field names "
+            "or None."
+        )
+    seen = set()
+    for name in required_approvals:
+        if not isinstance(name, str) or not name:
+            raise ValueError(
+                "All entries in required_approvals must be nonempty strings."
+            )
+        if name in seen:
+            raise ValueError(
+                f"Duplicate field name '{name}' in required_approvals."
+            )
+        seen.add(name)
+    return required_approvals
+
+
 async def async_validate_pdf_signature(
     embedded_sig: EmbeddedPdfSignature,
     signer_validation_context: Optional[ValidationContext] = None,
@@ -822,12 +854,16 @@ async def async_validate_pdf_signature(
     key_usage_settings: Optional[KeyUsageConstraints] = None,
     skip_diff: bool = False,
     algorithm_policy: Optional[CMSAlgorithmUsagePolicy] = None,
+    required_approvals: Optional[List[str]] = None,
 ) -> PdfSignatureStatus:
     """
     .. versionadded:: 0.9.0
 
     .. versionchanged: 0.11.0
         Added ``ac_validation_context`` param.
+
+    .. versionchanged: 0.27.0
+        Added ``required_approvals`` param.
 
 
     Validate a PDF signature.
@@ -866,9 +902,19 @@ async def async_validate_pdf_signature(
 
             It is nonetheless recommended to align both policies unless
             there is a clear reason to do otherwise.
+    :param required_approvals:
+        Nonempty list of distinct, nonempty fully qualified text field names
+        that the signature is expected to approve. The per-field approval
+        result is made available through
+        :attr:`.PdfSignatureStatus.form_approvals`. If omitted or ``None``,
+        no approval check is performed and :attr:`~.PdfSignatureStatus.form_approvals`
+        will be ``None``.
     :return:
         The status of the PDF signature in question.
     """
+
+    if required_approvals is not None:
+        required_approvals = _normalise_required_approvals(required_approvals)
 
     sig_object = embedded_sig.sig_object
     if embedded_sig.sig_object_type != '/Sig':
@@ -933,7 +979,45 @@ async def async_validate_pdf_signature(
             sd_signed_attrs=embedded_sig.signer_info['signed_attrs'],
         )
     )
+
+    if required_approvals is not None:
+        status_kwargs['form_approvals'] = _evaluate_form_approvals(
+            embedded_sig=embedded_sig,
+            required_approvals=required_approvals,
+            status_kwargs=status_kwargs,
+        )
     return PdfSignatureStatus(**status_kwargs)
+
+
+def _evaluate_form_approvals(
+    embedded_sig: 'EmbeddedPdfSignature',
+    required_approvals: List[str],
+    status_kwargs: dict,
+) -> dict:
+    from .approvals import validate_approval_fields
+
+    # The approval statement is only trustworthy if the digest and the CMS
+    # signature validate, the chain of trust is established, and the
+    # signature covers the entire revision in which it was applied.
+    coverage = status_kwargs['coverage']
+    statement_trusted = (
+        bool(status_kwargs['intact'])
+        and bool(status_kwargs['valid'])
+        and status_kwargs['trust_problem_indic'] is None
+        and status_kwargs['validation_path'] is not None
+        and coverage >= SignatureCoverageLevel.ENTIRE_REVISION
+    )
+    sig_field_ref = embedded_sig.sig_field_ref
+    return validate_approval_fields(
+        reader=embedded_sig.reader,
+        signed_revision=embedded_sig.signed_revision,
+        current_sig_field_ref=sig_field_ref,
+        current_sig_fq_name=embedded_sig.fq_name,
+        current_sig_object_ref=embedded_sig.sig_object_ref,
+        current_sig_object=embedded_sig.sig_object,
+        required_approvals=required_approvals,
+        statement_trusted=statement_trusted,
+    )
 
 
 async def async_validate_pdf_timestamp(

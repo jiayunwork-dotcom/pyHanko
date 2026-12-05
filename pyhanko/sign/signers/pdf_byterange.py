@@ -447,6 +447,7 @@ class SignatureObject(PdfSignedData):
         prop_auth_time: Optional[int] = None,
         prop_auth_type: Optional[SigAuthType] = None,
         bytes_reserved=None,
+        approval_field_names=None,
     ):
         super().__init__(
             obj_type=pdf_name('/Sig'),
@@ -473,6 +474,16 @@ class SignatureObject(PdfSignedData):
             )
         if prop_auth_type:
             self[pdf_name('/Prop_AuthType')] = prop_auth_type.value
+        if approval_field_names:
+            # record the approval statement in the signed signature object
+            from pyhanko.sign.validation.approvals import (
+                APPROVAL_FIELDS_KEY,
+                approval_statement_as_pdf_object,
+            )
+
+            self[APPROVAL_FIELDS_KEY] = approval_statement_as_pdf_object(
+                approval_field_names
+            )
 
 
 class DocumentTimestamp(PdfSignedData):

@@ -43,6 +43,7 @@ __all__ = [
     'check_ess_certid',
     'CMSExtractionError',
     'byte_range_digest',
+    'extract_pdf_signature_contents',
     'ValueErrorWithMessage',
     'CMSStructuralError',
     # reexported for compatibility
@@ -608,3 +609,33 @@ def byte_range_digest(
         total_len += chunk_len
 
     return total_len, md.finalize()
+
+
+def extract_pdf_signature_contents(
+    sig_object,
+) -> bytes:
+    """
+    Extract the (DER-encoded) signature bytes from a PDF signature
+    dictionary's ``/Contents`` entry.
+
+    :param sig_object:
+        A PDF signature dictionary.
+    :return:
+        The extracted contents as a byte string.
+    """
+    from pyhanko.pdf_utils import generic
+
+    try:
+        cms_content = sig_object.raw_get(
+            '/Contents', decrypt=generic.EncryptedObjAccess.RAW
+        )
+    except KeyError:
+        raise misc.PdfReadError(
+            'Could not read /Contents entry in signature'
+        )
+
+    if not isinstance(
+        cms_content, (generic.TextStringObject, generic.ByteStringObject)
+    ):
+        raise misc.PdfReadError('/Contents must be string-like')
+    return cms_content.original_bytes

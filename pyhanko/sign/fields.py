@@ -5,7 +5,7 @@ Utilities to deal with signature form fields and their properties in PDF files.
 import logging
 from dataclasses import dataclass
 from enum import Enum, Flag, unique
-from typing import List, Optional, Set, Tuple, Union
+from typing import Iterable, List, Optional, Set, Tuple, Union
 
 from asn1crypto import x509
 from asn1crypto.x509 import KeyUsage
@@ -46,6 +46,9 @@ __all__ = [
     'InvisSigSettings',
     'VisibleSigSettings',
     'enumerate_sig_fields',
+    'enumerate_form_fields',
+    'find_text_fields',
+    'resolve_text_field',
     'append_signature_field',
     'ensure_sig_flags',
     'prepare_sig_field',
@@ -1694,6 +1697,178 @@ def enumerate_sig_fields_in(
                 )
             except KeyError:
                 continue
+
+
+def enumerate_form_fields(
+    handler: PdfHandler,
+    with_name: Optional[str] = None,
+) -> Iterable[Tuple[str, generic.DictionaryObject, generic.IndirectObject]]:
+    """
+    Enumerate all (terminal) form fields in a document, regardless of type.
+
+    :param handler:
+        The :class:`~.rw_common.PdfHandler` to operate on. This can be either a
+        reader, a writer or a :class:`~.reader.HistoricalResolver`.
+    :param with_name:
+        If not ``None``, only yield fields whose fully qualified name matches
+        the given value.
+    :return:
+        A generator producing ``(name, field_object, field_ref)`` triples.
+        If the same fully qualified name occurs more than once, all matching
+        fields are yielded.
+    """
+
+    try:
+        fields = handler.root['/AcroForm']['/Fields']
+    except KeyError:
+        return
+
+    yield from _enumerate_form_fields_in(
+        fields,
+        with_name=with_name,
+        parent_name="",
+        refs_seen=set(),
+    )
+
+
+def _enumerate_form_fields_in(
+    field_list,
+    *,
+    with_name: Optional[str],
+    parent_name: str,
+    refs_seen: Set[generic.Reference],
+):
+    if not isinstance(field_list, generic.ArrayObject):
+        logger.warning(
+            f"Values of type {type(field_list)} are not valid as field "
+            f"lists, must be array objects -- skipping."
+        )
+        return
+
+    for field_ref in field_list:
+        if not isinstance(field_ref, generic.IndirectObject):
+            logger.warning(
+                "Entries in field list must be indirect references -- skipping."
+            )
+            continue
+        if field_ref.reference in refs_seen:
+            raise PdfReadError("Circular reference in form tree")
+
+        field = field_ref.get_object()
+        if not isinstance(field, generic.DictionaryObject):
+            logger.warning(
+                "Entries in field list must be dictionary objects, not "
+                f"{type(field)} -- skipping."
+            )
+            continue
+        # /T is the field name. Bare widgets without a /T entry are skipped.
+        try:
+            field_name = field['/T']
+        except KeyError:
+            continue
+        fq_name = (
+            field_name
+            if not parent_name
+            else ("%s.%s" % (parent_name, field_name))
+        )
+        if with_name is None or fq_name == with_name:
+            yield fq_name, field, field_ref
+
+        # descend into the field hierarchy if there could be children left
+        # to visit
+        child_requested = with_name is None or with_name.startswith(
+            fq_name + '.'
+        )
+        if child_requested:
+            try:
+                kids = field['/Kids']
+            except KeyError:
+                continue
+            yield from _enumerate_form_fields_in(
+                kids,
+                with_name=with_name,
+                parent_name=fq_name,
+                refs_seen=refs_seen | {field_ref.reference},
+            )
+
+
+def _field_is_text(field: generic.DictionaryObject) -> bool:
+    # /FT is inheritable, so go up the chain of parent fields
+    current = field
+    seen = set()
+    while isinstance(current, generic.DictionaryObject):
+        try:
+            return current['/FT'] == '/Tx'
+        except KeyError:
+            pass
+        try:
+            parent = current.raw_get('/Parent')
+        except KeyError:
+            return False
+        if isinstance(parent, generic.IndirectObject):
+            if parent.reference in seen:
+                raise PdfReadError("Circular reference in form tree")
+            seen.add(parent.reference)
+            current = parent.get_object()
+        else:
+            current = parent
+    return False
+
+
+def find_text_fields(
+    handler: PdfHandler,
+    field_name: str,
+) -> List[Tuple[generic.DictionaryObject, generic.IndirectObject]]:
+    """
+    Find all terminal text fields (i.e. fields of type ``/Tx``) with the given
+    fully qualified name.
+
+    :param handler:
+        The :class:`~.rw_common.PdfHandler` to operate on. This can be either a
+        reader, a writer or a :class:`~.reader.HistoricalResolver`.
+    :param field_name:
+        Fully qualified field name to look for.
+    :return:
+        A list of ``(field_object, field_ref)`` pairs. The list will contain
+        more than one entry if the name does not uniquely identify a field.
+    """
+
+    result = []
+    for fq_name, field, field_ref in enumerate_form_fields(
+        handler, with_name=field_name
+    ):
+        if _field_is_text(field):
+            result.append((field, field_ref))
+    return result
+
+
+def resolve_text_field(
+    handler: PdfHandler,
+    field_name: str,
+) -> Optional[Tuple[generic.DictionaryObject, generic.IndirectObject]]:
+    """
+    Resolve a uniquely named text field (of type ``/Tx``).
+
+    :param handler:
+        The :class:`~.rw_common.PdfHandler` to operate on.
+    :param field_name:
+        Fully qualified name of the field.
+    :return:
+        A ``(field_object, field_ref)`` pair, or ``None`` if no text field
+        with the given name exists.
+    :raises SigningError:
+        Raised if several text fields share the given name.
+    """
+
+    candidates = find_text_fields(handler, field_name)
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        raise SigningError(
+            f"Form field name '{field_name}' does not uniquely identify "
+            "a text field."
+        )
+    return candidates[0]
 
 
 def append_signature_field(

@@ -199,6 +199,56 @@ move, there are quite a few scenarios where it makes a lot of sense to do so, es
 project is already structured around nonblocking/concurrent I/O operations.
 
 
+.. _form-field-approvals:
+
+Approving form field values
+---------------------------
+
+In some workflows, a signer may want to explicitly state that they approve
+the current contents of one or more text fields in the document.
+pyHanko allows you to attach such an *approval statement* to an ordinary CMS
+approval signature by setting the
+:attr:`~.pyhanko.sign.signers.pdf_signer.PdfSignatureMetadata.approval_fields`
+parameter on |PdfSignatureMetadata|.
+
+The value of ``approval_fields`` must be a nonempty list of distinct,
+nonempty, fully qualified field names, each uniquely identifying an existing
+text field (of type ``/Tx``) in the document.
+The names are written into the signed signature dictionary as a custom
+``/PyHanko_ApprovedFields`` entry, so they are covered by the signature's
+``/ByteRange`` and cannot be added, removed or repurposed in a later revision
+without invalidating the approval.
+
+.. code-block:: python
+
+    from pyhanko.sign import signers
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+
+    w = IncrementalPdfFileWriter(open('form.pdf', 'rb'))
+    meta = signers.PdfSignatureMetadata(
+        field_name='Signature1',
+        approval_fields=['GivenName', 'FamilyName', 'Address.Street'],
+    )
+    out = signers.sign_pdf(w, meta, signer=signer)
+
+The asynchronous API works in exactly the same way: the approval statement
+is produced per document being signed, even when several documents share the
+same underlying :class:`~.pyhanko.sign.signers.pdf_cms.Signer`.
+
+.. code-block:: python
+
+    out = await pdf_signer.async_sign_pdf(w)
+
+Passing an empty list, duplicate names or empty strings raises
+``ValueError``; referring to a field that does not exist (or is not a
+uniquely named text field) raises :class:`.SigningError`.
+Omitting the parameter (or passing ``None``) signs the document without an
+approval statement, exactly as before.
+
+See :ref:`form-field-approval-validation` for how to verify the statement
+later.
+
+
 Signature appearance generation
 -------------------------------
 

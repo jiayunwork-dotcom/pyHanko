@@ -3,6 +3,24 @@ Release history
 ***************
 
 
+0.27.0
+======
+
+New features and enhancements
+-----------------------------
+
+ * Add support for explicit form field approval statements on CMS approval
+   signatures. The new
+   :attr:`~.pyhanko.sign.signers.pdf_signer.PdfSignatureMetadata.approval_fields`
+   parameter records a list of fully qualified text field names in the signed
+   signature dictionary (as a custom ``/PyHanko_ApprovedFields`` entry).
+   The corresponding ``required_approvals`` parameter on
+   :func:`~.pyhanko.sign.validation.async_validate_pdf_signature` validates
+   the statement across all document revisions and exposes the per-field
+   result through
+   :attr:`~.pyhanko.sign.validation.status.PdfSignatureStatus.form_approvals`.
+
+
 .. _release-0.26.0:
 
 0.26.0
